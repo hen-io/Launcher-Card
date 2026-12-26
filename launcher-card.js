@@ -1,5 +1,5 @@
 (() => { "use strict";
-const CARD_VERSION = "0.4.0";
+const CARD_VERSION = "0.4.1";
 
 const PRESETS = {
   blue: ["#4facfe", "#1d5fe0"],
@@ -536,17 +536,31 @@ const SETTINGS_PAGES = [
   ["/config/info", "mdi:information-outline"],
 ];
 
-function searchSections(list) {
+const typeKey = (type) => `search_${type}`;
+
+const listedSections = (config) => (Array.isArray(config.search_sections) ? config.search_sections : DEFAULT_SECTIONS);
+const listedTypes = (list) => searchSections(list).flatMap((s) => s.types);
+
+function withSwitchedOn(config) {
+  const list = listedSections(config);
+  const listed = listedTypes(list);
+  const extra = Object.keys(SEARCH_TYPES).filter((t) => config[typeKey(t)] === true && !listed.includes(t)).map((t) => ({ content: [t] }));
+  if (!extra.length) return list;
+  const at = listedTypes(list.slice(-1)).join() === "assist" ? list.length - 1 : list.length;
+  return [...list.slice(0, at), ...extra, ...list.slice(at)];
+}
+
+function searchSections(list, config = {}) {
   const known = Object.keys(SEARCH_TYPES);
   const domains = (v) => {
     const l = keywordList(v).map((x) => x.toLowerCase());
     return l.length ? new Set(l) : null;
   };
-  return (Array.isArray(list) ? list : DEFAULT_SECTIONS)
+  return list
     .filter((s) => s && typeof s === "object")
     .map((s) => ({
       title: s.title,
-      types: [...new Set(keywordList(s.content).map((t) => t.toLowerCase()).flatMap((t) => SEARCH_ALIASES[t] || [t]))].filter((t) => known.includes(t)),
+      types: [...new Set(keywordList(s.content).map((t) => t.toLowerCase()).flatMap((t) => SEARCH_ALIASES[t] || [t]))].filter((t) => known.includes(t) && config[typeKey(t)] !== false),
       limit: num(s.limit, 0),
       include: domains(s.domains),
       exclude: domains(s.exclude_domains),
@@ -891,7 +905,7 @@ class LauncherCard extends HTMLElement {
       c.shadow = false;
     }
     this._config = c;
-    this._sections = c.search && c.search_ha ? searchSections(config.search_sections) : [];
+    this._sections = c.search && c.search_ha ? searchSections(withSwitchedOn(config), config) : [];
     this._searchExclude = globs(c.search_exclude);
     const appearKey = ["appear_animation", "appear_order", "appear_trigger", "appear_duration", "appear_stagger"].map((k) => c[k]).join("|");
     if (appearKey !== this._appearKey) {
@@ -2808,6 +2822,7 @@ const GENERAL_SCHEMAS = {
     ),
     { name: "search_placeholder", label: "Search placeholder text", selector: { text: {} } },
   ],
+  searchtypes: [grid(...Object.entries(SEARCH_TYPES).map(([type, label]) => ({ name: typeKey(type), label, selector: { boolean: {} } })))],
   searchha: [
     grid(
       { name: "search_apps_title", label: "Heading above the apps", selector: { text: {} } },
@@ -3035,6 +3050,7 @@ class LauncherCardEditor extends HTMLElement {
     if (c.press_animation === false) c.press_animation = "none";
     if (c.icon_percent === undefined && Number(c.icon_size) > 0) c.icon_percent = Math.round((Number(c.icon_size) / num(c.badge_size, 60)) * 100);
     const r = c.border_radius;
+    const listed = listedTypes(listedSections(c));
     return {
       ...DEFAULTS,
       ...c,
@@ -3044,6 +3060,7 @@ class LauncherCardEditor extends HTMLElement {
       rows_mode: c.rows_per_page === undefined || c.rows_per_page === "auto" ? "auto" : "fixed",
       rows_count: typeof c.rows_per_page === "number" ? c.rows_per_page : Number(c.rows_per_page) || 3,
       radius_mode: r === undefined || r === "theme" ? "theme" : "fixed",
+      ...Object.fromEntries(Object.keys(SEARCH_TYPES).map((t) => [typeKey(t), typeof c[typeKey(t)] === "boolean" ? c[typeKey(t)] : listed.includes(t)])),
       radius_value: typeof r === "number" ? r : r === "circle" ? Math.round(num(c.badge_size, 60) / 2) : Number(r) || 16,
     };
   }
@@ -3073,8 +3090,15 @@ class LauncherCardEditor extends HTMLElement {
     if (keys.includes("columns_mode")) next.columns = v.columns_mode === "auto" ? "auto" : Number(v.columns_count) || 4;
     if (keys.includes("rows_mode")) next.rows_per_page = v.rows_mode === "auto" ? "auto" : Number(v.rows_count) || 3;
     if (keys.includes("radius_mode")) next.border_radius = v.radius_mode === "fixed" ? Number(v.radius_value) || 0 : v.radius_mode;
+    const switches = keys.includes(typeKey("entities"));
+    if (switches) {
+      const listed = listedTypes(listedSections(this._config));
+      for (const t of Object.keys(SEARCH_TYPES)) if (next[typeKey(t)] === listed.includes(t)) delete next[typeKey(t)];
+      if (withSwitchedOn(next).length !== this._sectionList().length) this._openSections.clear();
+    }
     this._emit(next);
     this._syncVisibility();
+    if (switches) this._syncSections();
   }
 
   _setApps(apps, structural) {
@@ -3184,8 +3208,11 @@ class LauncherCardEditor extends HTMLElement {
       const f = this._form(schema, (v, keys) => this._onGeneral(v, keys));
       this._generalForms.push(f);
       if (id === "features") panels.effects.appendChild(this._section("Features (turn off what you don't use for better performance)", f));
-      else if (id === "searchha") {
+      else if (id === "searchtypes") {
+        this._typesForm = f;
         this._haPanel = document.createElement("div");
+        this._haPanel.appendChild(this._section("Include from Home Assistant", f));
+      } else if (id === "searchha") {
         this._haPanel.append(this._section("Home Assistant results", f), this._buildSections());
         panels.search.appendChild(this._haPanel);
       } else if (id === "iconshadow") panels.badges.appendChild(this._section("Icon shadow", f, this._globalPicker("icon_shadow_color", "Shadow color (empty = automatic)", "auto")));
@@ -3259,15 +3286,20 @@ class LauncherCardEditor extends HTMLElement {
 
 
   _sectionList() {
-    const list = this._config.search_sections;
-    return Array.isArray(list) ? list : DEFAULT_SECTIONS;
+    return withSwitchedOn(this._config);
   }
 
   _setSections(list, structural) {
     const next = { ...this._config };
     if (list) next.search_sections = list;
     else delete next.search_sections;
+    const count = (l, type) => listedTypes(l).filter((t) => t === type).length;
+    for (const t of Object.keys(SEARCH_TYPES)) {
+      const key = typeKey(t);
+      if (!list || next[key] === true || count(list, t) > count(this._sectionList(), t)) delete next[key];
+    }
     this._emit(next);
+    if (this._typesForm) this._typesForm.data = this._flat();
     if (structural) this._syncSections();
   }
 
@@ -3363,7 +3395,7 @@ class LauncherCardEditor extends HTMLElement {
     r.down.disabled = i === this._sectionRows.length - 1;
     const loc = this._hass ? localizer(this._hass) : () => "";
     r.title.textContent = parsed ? sectionTitle(parsed, loc) : s.title || `Section ${i + 1}`;
-    r.sub.textContent = parsed ? parsed.types.map((t) => SEARCH_TYPES[t]).join(", ") : "Empty – choose what to show";
+    r.sub.textContent = parsed ? parsed.types.map((t) => SEARCH_TYPES[t] + (this._config[typeKey(t)] === false ? " (off)" : "")).join(", ") : "Empty – choose what to show";
   }
 
 
