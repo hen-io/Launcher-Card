@@ -1,5 +1,5 @@
 (() => { "use strict";
-const CARD_VERSION = "0.3.1";
+const CARD_VERSION = "0.3.2";
 
 const PRESETS = {
   blue: ["#4facfe", "#1d5fe0"],
@@ -84,6 +84,17 @@ const DEFAULTS = {
   name_overflow: "scroll",
   search: false,
   search_type_anywhere: true,
+  search_clear_after: false,
+  search_ha: false,
+  search_apps_title: "Apps",
+  search_min_chars: 2,
+  search_limit: 5,
+  search_show_state: true,
+  search_show_entity_id: false,
+  search_quick_controls: true,
+  search_entity_tap: "more-info",
+  search_hidden_entities: true,
+  search_diagnostic_entities: true,
   active_indicator: true,
   dim_unavailable: true,
   hover_animation: "lift",
@@ -161,7 +172,7 @@ const safePath = (p) => {
       return null;
     }
   }
-  return s.startsWith("/") ? s : "/" + s;
+  return /^[/#?]/.test(s) ? s : "/" + s;
 };
 const isImage = (s) =>
   typeof s === "string" &&
@@ -208,7 +219,10 @@ function extractColors(src) {
         resolve(null);
       }
     };
-    img.onerror = () => resolve(null);
+    img.onerror = () => {
+      colorCache.delete(src);
+      resolve(null);
+    };
     img.src = src;
   });
   if (colorCache.size > 200) colorCache.delete(colorCache.keys().next().value);
@@ -383,7 +397,7 @@ function adoptStyles(root, text) {
   return `<style>${text}</style>`;
 }
 
-const normalize = (s) => String(s).toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, "");
+const normalize = (s) => String(s).toLowerCase().normalize("NFD").replace(/[\u0300-\u036f]/g, "");
 const keywordList = (k) =>
   (Array.isArray(k) ? k : String(k === undefined || k === null ? "" : k).split(","))
     .map((x) => String(x).trim())
@@ -415,6 +429,425 @@ function stateMatches(state, spec) {
   const neg = items.filter((x) => x.startsWith("!")).map((x) => x.slice(1));
   if (!items.length) return !INACTIVE_STATES.includes(s);
   return (!pos.length || pos.includes(s)) && !neg.includes(s);
+}
+
+
+const SEARCH_TYPES = {
+  entities: "Entities",
+  devices: "Devices",
+  areas: "Areas",
+  dashboards: "Dashboards & panels",
+  views: "Dashboard views",
+  settings: "Settings pages",
+  addons: "Home Assistant apps (add-ons)",
+  commands: "Commands (reload, restart, stop)",
+  actions: "Actions (services)",
+  assist: "Ask Assist",
+};
+const SEARCH_ALIASES = { navigate: ["dashboards", "settings", "addons"], services: ["actions"], apps: ["addons"], panels: ["dashboards"] };
+const ADMIN_TYPES = ["devices", "areas", "settings", "addons", "commands", "actions"];
+const NAV_TYPES = ["dashboards", "views", "settings", "addons"];
+const DEFAULT_SECTIONS = [
+  { content: ["dashboards", "settings", "addons"] },
+  { content: ["commands"] },
+  { content: ["entities"] },
+  { content: ["devices"] },
+  { content: ["areas"] },
+  { content: ["assist"] },
+];
+
+const QB = "ui.dialogs.quick-bar.";
+const TYPE_TITLES = {
+  entities: ["ui.components.target-picker.type.entities", "Entities"],
+  devices: ["ui.components.target-picker.type.devices", "Devices"],
+  areas: ["ui.components.target-picker.type.areas", "Areas"],
+  dashboards: [`${QB}navigate_title`, "Navigate"],
+  views: ["", "Views"],
+  settings: ["panel.config", "Settings"],
+  addons: [`${QB}commands.navigation.apps`, "Apps"],
+  commands: [`${QB}commands_title`, "Commands"],
+  actions: ["", "Actions"],
+  assist: ["", "Assist"],
+};
+
+const ENTITY_CONTROLS = {
+  light: "toggle", switch: "toggle", fan: "toggle", input_boolean: "toggle", automation: "toggle", humidifier: "toggle", group: "toggle",
+  scene: "scene.turn_on", script: "script.turn_on", button: "button.press", input_button: "input_button.press",
+};
+const STATELESS_DOMAINS = ["scene", "button", "input_button", "event"];
+const DOMAIN_ICONS = {
+  automation: "mdi:robot", binary_sensor: "mdi:radiobox-blank", button: "mdi:gesture-tap-button", camera: "mdi:video", climate: "mdi:thermostat",
+  cover: "mdi:window-shutter", fan: "mdi:fan", input_boolean: "mdi:toggle-switch-outline", light: "mdi:lightbulb", lock: "mdi:lock",
+  media_player: "mdi:cast", person: "mdi:account", scene: "mdi:palette", script: "mdi:script-text", sensor: "mdi:eye", sun: "mdi:white-balance-sunny",
+  switch: "mdi:toggle-switch-variant", update: "mdi:package-up", weather: "mdi:weather-partly-cloudy", zone: "mdi:map-marker-radius",
+};
+
+const SETTINGS_PAGES = [
+  ["/config/integrations", "mdi:puzzle"],
+  ["/config/devices", "mdi:devices"],
+  ["/config/entities", "mdi:shape"],
+  ["/config/helpers", "mdi:tools"],
+  ["/config/automation", "mdi:robot", "automation"],
+  ["/config/scene", "mdi:palette", "scene"],
+  ["/config/script", "mdi:script-text", "script"],
+  ["/config/blueprint", "mdi:palette-swatch", "blueprint"],
+  ["/config/areas", "mdi:sofa"],
+  ["/config/labels", "mdi:label", "", "Labels"],
+  ["/config/zone", "mdi:map-marker-radius", "zone"],
+  ["/config/lovelace/dashboards", "mdi:view-dashboard", "lovelace"],
+  ["/config/voice-assistants", "mdi:microphone", "", "Voice assistants"],
+  ["/config/tags", "mdi:nfc-variant", "tag"],
+  ["/config/person", "mdi:account", "person"],
+  ["/config/users", "mdi:account-group"],
+  ["/config/energy", "mdi:lightning-bolt", "energy"],
+  ["/config/apps", "mdi:store"],
+  ["/config/connectivity", "mdi:transit-connection-variant"],
+  ["/config/matter", "mdi:transit-connection-variant", "matter"],
+  ["/config/zha", "mdi:zigbee", "zha"],
+  ["/config/zwave_js", "mdi:z-wave", "zwave_js"],
+  ["/config/mqtt", "mdi:access-point-network", "mqtt", "MQTT"],
+  ["/config/thread", "mdi:access-point-network", "thread"],
+  ["/config/bluetooth", "mdi:bluetooth", "bluetooth"],
+  ["/config/serial", "mdi:cable-data", "usb"],
+  ["/config/modbus", "mdi:cable-data", "modbus", "Modbus", "new"],
+  ["/config/lorawan", "mdi:radio-tower", "lorawan", "LoRaWAN", "new"],
+  ["/config/infrared", "mdi:remote", "infrared", "Infrared", "domain"],
+  ["/config/radio-frequency", "mdi:radio-tower", "radio_frequency", "Radio frequency", "domain"],
+  ["/knx", "mdi:lan", "knx"],
+  ["/insteon", "mdi:lan", "insteon"],
+  ["/config/system", "mdi:cog"],
+  ["/config/tools", "mdi:hammer"],
+  ["/config/general", "mdi:cog"],
+  ["/config/updates", "mdi:update"],
+  ["/config/repairs", "mdi:screwdriver"],
+  ["/config/logs", "mdi:text-box-outline"],
+  ["/config/backup", "mdi:backup-restore", "backup"],
+  ["/config/entity-id-format", "mdi:rename-outline", "", "Entity ID format", "new"],
+  ["/config/analytics", "mdi:chart-box", "analytics"],
+  ["/config/ai", "mdi:star-four-points"],
+  ["/config/labs", "mdi:flask"],
+  ["/config/network", "mdi:network", "network"],
+  ["/config/storage", "mdi:database", "hassio,recorder"],
+  ["/config/hardware", "mdi:memory", "hassio,hardware"],
+  ["/config/application_credentials", "mdi:key", "application_credentials", "Application credentials"],
+  ["/config/dhcp", "mdi:lan", "dhcp", "DHCP discovery"],
+  ["/config/ssdp", "mdi:lan", "ssdp", "SSDP discovery"],
+  ["/config/zeroconf", "mdi:lan", "zeroconf", "Zeroconf discovery"],
+  ["/config/info", "mdi:information-outline"],
+];
+
+function searchSections(list) {
+  const known = Object.keys(SEARCH_TYPES);
+  const domains = (v) => {
+    const l = keywordList(v).map((x) => x.toLowerCase());
+    return l.length ? new Set(l) : null;
+  };
+  return (Array.isArray(list) ? list : DEFAULT_SECTIONS)
+    .filter((s) => s && typeof s === "object")
+    .map((s) => ({
+      title: s.title,
+      types: [...new Set(keywordList(s.content).map((t) => t.toLowerCase()).flatMap((t) => SEARCH_ALIASES[t] || [t]))].filter((t) => known.includes(t)),
+      limit: num(s.limit, 0),
+      include: domains(s.domains),
+      exclude: domains(s.exclude_domains),
+    }))
+    .filter((s) => s.types.length);
+}
+
+function globs(spec) {
+  const list = keywordList(spec).map((x) => x.toLowerCase().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*"));
+  return list.length ? new RegExp(`^(?:${list.join("|")})$`) : null;
+}
+
+
+const HA_TTL = 5 * 60 * 1000;
+const haData = { entries: null, addons: null, views: null, localize: null };
+const haFetched = {};
+const haPending = {};
+
+const isAdmin = (hass) => !!(hass.user && hass.user.is_admin);
+const hasComponent = (hass, name) => !!(hass.config && hass.config.components && hass.config.components.includes(name));
+const localizer = (hass) => (haData.localize && haData.localize.lang === hass.language ? haData.localize.fn : hass.localize) || (() => "");
+const domainOf = (entityId) => entityId.slice(0, entityId.indexOf("."));
+const domainName = (loc, domain) => loc(`component.${domain}.title`) || domain;
+
+function loadHaData(hass, types) {
+  const jobs = [];
+  const need = (kind, load) => {
+    if (haPending[kind]) return jobs.push(haPending[kind]);
+    if (haFetched[kind] && Date.now() - haFetched[kind] < HA_TTL) return 0;
+    haPending[kind] = Promise.resolve()
+      .then(load)
+      .catch(() => {})
+      .then(() => {
+        haFetched[kind] = Date.now();
+        delete haPending[kind];
+      });
+    return jobs.push(haPending[kind]);
+  };
+  const has = (...t) => t.some((x) => types.includes(x));
+  const translations = (category) =>
+    need(`${category}|${hass.language}`, async () => {
+      const fn = await hass.loadBackendTranslation(category);
+      if (typeof fn === "function") haData.localize = { lang: hass.language, fn };
+    });
+  if (hass.loadBackendTranslation) {
+    if (has("entities", "devices", "commands", "actions")) translations("title");
+    if (has("actions") && isAdmin(hass)) translations("services");
+  }
+  if (!hass.callWS) return jobs.length ? Promise.all(jobs) : null;
+  if (has("devices", "settings") && isAdmin(hass)) {
+    need("entries", async () => {
+      const list = await hass.callWS({ type: "config_entries/get" });
+      haData.entries = new Map(list.map((e) => [e.entry_id, e.domain]));
+    });
+  }
+  if (has("addons") && isAdmin(hass) && hasComponent(hass, "hassio")) {
+    need("addons", async () => {
+      const res = await hass.callWS({ type: "supervisor/api", endpoint: "/addons", method: "get" });
+      haData.addons = (res && res.addons) || [];
+    });
+  }
+  if (has("views")) {
+    need("views", async () => {
+      const boards = Object.values(hass.panels || {}).filter((p) => p.component_name === "lovelace");
+      const configs = await Promise.all(
+        boards.map((p) => hass.callWS({ type: "lovelace/config", url_path: p.url_path === "lovelace" ? null : p.url_path, force: false }).catch(() => null))
+      );
+      haData.views = configs.flatMap((c, i) => (((c && c.views) || []).map((view, k) => ({ panel: boards[i], view, k }))));
+    });
+  }
+  return jobs.length ? Promise.all(jobs) : null;
+}
+
+
+const searchWords = (s) => normalize(s).replace(/[\s._\-:/]+/g, " ").trim();
+const entry = (type, id, primary, secondary, extra, props) => ({
+  type,
+  key: `${type}:${id}`,
+  primary,
+  secondary: secondary || "",
+  p: ` ${searchWords(primary)}`,
+  x: ` ${searchWords([secondary, ...extra].filter(Boolean).join(" "))}`,
+  ...props,
+});
+
+const deviceName = (d) => (d && (d.name_by_user || d.name) ? String(d.name_by_user || d.name).trim() : "");
+const panelTitle = (loc, p) => loc(p.title ? `panel.${p.title}` : `panel.${p.url_path}`) || p.title || p.url_path;
+
+const SEARCH_INDEX = {
+  entities: {
+    deps: (hass, loc) => [hass.entities, hass.devices, hass.areas, loc, Object.keys(hass.states).length],
+    build: (hass, loc) => {
+      const entities = hass.entities || {}, devices = hass.devices || {}, areas = hass.areas || {};
+      const names = {};
+      return Object.keys(hass.states).map((id) => {
+        const reg = entities[id] || {};
+        const dev = devices[reg.device_id];
+        const parent = dev && devices[dev.parent_device_id];
+        const area = areas[reg.area_id || (dev && dev.area_id) || (parent && parent.area_id)];
+        const friendly = (hass.states[id].attributes || {}).friendly_name || id.slice(id.indexOf(".") + 1).replace(/_/g, " ");
+        const own = entities[id] ? reg.name : friendly;
+        const device = deviceName(dev);
+        const domain = domainOf(id);
+        const kind = names[domain] || (names[domain] = domainName(loc, domain));
+        return entry("entities", id, String(own || device || friendly), [area && area.name, own && device].filter(Boolean).join(" ▸ "),
+          [friendly, deviceName(parent), kind, id, ...(reg.labels || [])],
+          { entity: id, domain, hidden: !!reg.hidden, diagnostic: !!reg.entity_category });
+      });
+    },
+  },
+  devices: {
+    deps: (hass, loc) => [hass.devices, hass.areas, loc, haData.entries],
+    build: (hass, loc) => {
+      const devices = hass.devices || {}, areas = hass.areas || {};
+      return Object.values(devices).filter((d) => !d.disabled_by).map((d) => {
+        const parent = devices[d.parent_device_id];
+        const area = areas[d.area_id || (parent && parent.area_id)];
+        const domain = haData.entries && haData.entries.get(d.primary_config_entry);
+        const kind = domain ? domainName(loc, domain) : "";
+        return entry("devices", d.id, deviceName(d) || d.model || "Unnamed device", [area && area.name, kind].filter(Boolean).join(" · "),
+          [domain, d.manufacturer, d.model, deviceName(parent), deviceName(devices[d.via_device_id]), ...(d.labels || [])],
+          { path: `/config/devices/device/${d.id}`, icon: "mdi:devices", brand: domain });
+      });
+    },
+  },
+  areas: {
+    deps: (hass) => [hass.areas, hass.floors],
+    build: (hass) =>
+      Object.values(hass.areas || {}).map((a) =>
+        entry("areas", a.area_id, a.name || a.area_id, ((hass.floors || {})[a.floor_id] || {}).name, [a.area_id, ...(a.aliases || []), ...(a.labels || [])],
+          { path: `/config/areas/area/${a.area_id}`, icon: a.icon || "mdi:texture-box" })
+      ),
+  },
+  dashboards: {
+    deps: (hass, loc) => [hass.panels, loc],
+    build: (hass, loc) =>
+      Object.values(hass.panels || {})
+        .filter((p) => p && p.url_path && !["_my_redirect", "notfound", "app"].includes(p.url_path))
+        .map((p) => entry("dashboards", p.url_path, panelTitle(loc, p), `/${p.url_path}`, [],
+          { path: `/${p.url_path}`, icon: p.icon || (p.component_name === "profile" ? "mdi:account" : "mdi:view-dashboard") })),
+  },
+  views: {
+    deps: (hass, loc) => [haData.views, loc, hass.user],
+    build: (hass, loc) =>
+      (haData.views || [])
+        .filter(({ view }) => view && (Array.isArray(view.visible) ? view.visible.some((v) => hass.user && v.user === hass.user.id) : view.visible !== false))
+        .map(({ panel, view, k }) => {
+          const path = `/${panel.url_path}/${view.path || k}`;
+          return entry("views", path, view.title || view.path || `${panelTitle(loc, panel)} ${k + 1}`, panelTitle(loc, panel), [view.path],
+            { path, icon: view.icon || "mdi:view-dashboard-outline" });
+        }),
+  },
+  settings: {
+    deps: (hass, loc) => [loc, hass.config && hass.config.components, haData.entries, hass.entities, hass.panels],
+    build: (hass, loc) => {
+      const isNew = !(hass.panels || {})["developer-tools"];
+      const out = [];
+      for (const [path, icon, needs, fallback, flag] of SETTINGS_PAGES) {
+        const page = path.startsWith("/config/") ? path.split("/")[2] : path.slice(1);
+        if (needs && !needs.split(",").some((n) => hasComponent(hass, n))) continue;
+        if (page === "bluetooth" && !(haData.entries && [...haData.entries.values()].includes("bluetooth"))) continue;
+        if (flag === "domain" && !Object.keys(hass.states).some((id) => domainOf(id) === needs)) continue;
+        const label = loc(`${QB}commands.navigation.${page}`) || (flag && !isNew ? "" : fallback);
+        if (label) out.push(entry("settings", path, label, loc("panel.config") || "Settings", [page], { path, icon }));
+      }
+      if (hass.enableShortcuts) {
+        const label = loc(`${QB}commands.navigation.shortcuts`);
+        if (label) out.push(entry("settings", "shortcuts", label, "", ["keyboard"], { shortcut: "?", icon: "mdi:keyboard" }));
+      }
+      return out;
+    },
+  },
+  addons: {
+    deps: (hass, loc) => [loc, haData.addons],
+    build: (hass, loc) => {
+      if (!haData.addons) return [];
+      const store = loc(`${QB}commands.navigation.app_store`);
+      const kind = loc(`${QB}commands.types.app_settings`) || "Add-on";
+      const out = haData.addons.filter((a) => a && a.slug && a.version).map((a) =>
+        entry("addons", a.slug, a.name || a.slug, kind, [a.slug], {
+          path: store ? `/config/app/${a.slug}` : `/hassio/addon/${a.slug}/info`,
+          icon: "mdi:puzzle",
+          image: a.icon ? `/api/hassio/addons/${a.slug}/icon` : null,
+        })
+      );
+      out.push(entry("addons", "store", store || "Add-on store", kind, [], { path: store ? "/config/apps/available" : "/hassio/store", icon: "mdi:store-plus" }));
+      return out;
+    },
+  },
+  commands: {
+    deps: (hass, loc) => [hass.services, loc],
+    build: (hass, loc) => {
+      const cmd = `${QB}commands.`;
+      const reload = loc(`${cmd}types.reload`) || "Reload";
+      const out = Object.keys(hass.services || {}).filter((d) => hass.services[d].reload).map((d) => {
+        const name = domainName(loc, d);
+        return entry("commands", `${d}.reload`, loc(`${cmd}reload.${d}`) || loc(`${cmd}reload.reload`, { domain: name }) || `Reload ${name}`, reload, [d],
+          { service: `${d}.reload`, icon: "mdi:reload" });
+      });
+      for (const [service, key, fallback] of [
+        ["frontend.reload_themes", "themes", "Reload themes"],
+        ["homeassistant.reload_core_config", "core", "Reload location & customizations"],
+        ["homeassistant.reload_all", "all", "Reload all YAML configuration"],
+      ]) out.push(entry("commands", service, loc(`${cmd}reload.${key}`) || fallback, reload, [], { service, icon: "mdi:reload" }));
+      for (const [action, icon, verb] of [["restart", "mdi:restart", "Restart"], ["stop", "mdi:power", "Stop"]]) {
+        const ctl = `${cmd}home_assistant_control.`;
+        const label = loc(`${ctl}perform_action`, { action: loc(`${ctl}${action}`) || verb }) || `${verb} Home Assistant`;
+        out.push(entry("commands", action, label, loc(`${cmd}types.home_assistant_control`), [action], {
+          service: `homeassistant.${action}`,
+          icon,
+          confirm: [loc(`ui.dialogs.restart.${action}.confirm_title`) || `${verb} Home Assistant?`, loc(`ui.dialogs.restart.${action}.confirm_description`)]
+            .filter(Boolean).join("\n\n"),
+        }));
+      }
+      return out;
+    },
+  },
+  actions: {
+    deps: (hass, loc) => [hass.services, loc, hass.panels],
+    build: (hass, loc) => {
+      const tool = (hass.panels || {})["developer-tools"] ? "/developer-tools/action" : "/config/tools/action";
+      return Object.entries(hass.services || {}).flatMap(([d, list]) => {
+        const kind = domainName(loc, d);
+        return Object.keys(list).map((s) =>
+          entry("actions", `${d}.${s}`, loc(`component.${d}.services.${s}.name`) || list[s].name || s.replace(/_/g, " "), `${kind} · ${d}.${s}`, [],
+            { path: `${tool}?service=${encodeURIComponent(`${d}.${s}`)}`, icon: "mdi:room-service-outline" })
+        );
+      });
+    },
+  },
+};
+
+const haIndex = {};
+let nameOrder;
+function searchIndex(type, hass) {
+  const loc = localizer(hass);
+  const deps = SEARCH_INDEX[type].deps(hass, loc);
+  const old = haIndex[type];
+  if (old && old.deps.length === deps.length && old.deps.every((d, i) => d === deps[i])) return old.items;
+  nameOrder = nameOrder || new Intl.Collator(undefined, { sensitivity: "base", numeric: true });
+  const items = SEARCH_INDEX[type].build(hass, loc).sort((a, b) => nameOrder.compare(a.primary, b.primary));
+  haIndex[type] = { deps, items };
+  return items;
+}
+
+function searchScore(item, words, phrase) {
+  let score = 0;
+  for (const w of words) {
+    if (item.p.includes(` ${w}`)) score += item.p.startsWith(` ${w}`) ? 80 : 60;
+    else if (item.p.includes(w)) score += 30;
+    else if (item.x.includes(` ${w}`)) score += 15;
+    else if (item.x.includes(w)) score += 5;
+    else return 0;
+  }
+  if (item.p === ` ${phrase}`) score += 200;
+  else if (item.p.startsWith(` ${phrase}`)) score += 40;
+  return score;
+}
+
+function searchHa(hass, sections, query, accept) {
+  const phrase = searchWords(query);
+  const words = phrase.split(" ").filter(Boolean);
+  if (!words.length) return sections.map(() => []);
+  const admin = isAdmin(hass);
+  const found = {};
+  const matches = (type) => {
+    if (found[type]) return found[type];
+    const hits = [];
+    if (type === "assist") {
+      if (hasComponent(hass, "conversation")) {
+        const q = query.trim();
+        hits.push([1, entry("assist", q, localizer(hass)(`${QB}ask_assist`, { query: q }) || `Ask Assist: ${q}`, "", [], { ask: q, icon: "mdi:comment-processing-outline" })]);
+      }
+    } else if (admin || !ADMIN_TYPES.includes(type)) {
+      for (const item of searchIndex(type, hass)) {
+        const s = searchScore(item, words, phrase);
+        if (s && accept(item)) hits.push([s, item]);
+      }
+    }
+    return (found[type] = hits);
+  };
+  const seen = new Set();
+  const out = [];
+  const order = sections.map((s, i) => i).sort((a, b) => !!sections[b].include - !!sections[a].include);
+  for (const i of order) {
+    const s = sections[i];
+    const hits = s.types.flatMap(matches).filter(([, item]) => {
+      if (seen.has(item.key)) return false;
+      if (item.domain && ((s.include && !s.include.has(item.domain)) || (s.exclude && s.exclude.has(item.domain)))) return false;
+      seen.add(item.key);
+      return true;
+    });
+    out[i] = hits.sort((a, b) => b[0] - a[0]).map(([, item]) => item);
+  }
+  return out;
+}
+
+function sectionTitle(section, loc) {
+  if (section.title) return String(section.title);
+  const types = section.types.length > 1 && section.types.every((t) => NAV_TYPES.includes(t)) ? ["dashboards"] : section.types;
+  return [...new Set(types.map((t) => (TYPE_TITLES[t][0] && loc(TYPE_TITLES[t][0])) || TYPE_TITLES[t][1]))].join(" · ");
 }
 
 const hasNotifyConfig = (a) => a.notify_entity || (a.notify_text !== undefined && a.notify_text !== "");
@@ -458,6 +891,8 @@ class LauncherCard extends HTMLElement {
       c.shadow = false;
     }
     this._config = c;
+    this._sections = c.search && c.search_ha ? searchSections(config.search_sections) : [];
+    this._searchExclude = globs(c.search_exclude);
     const appearKey = ["appear_animation", "appear_order", "appear_trigger", "appear_duration", "appear_stagger"].map((k) => c[k]).join("|");
     if (appearKey !== this._appearKey) {
       this._appearKey = appearKey;
@@ -512,6 +947,9 @@ class LauncherCard extends HTMLElement {
     if (this._io) this._io.disconnect();
     this._io = null;
     clearTimeout(this._appearTimer);
+    cancelAnimationFrame(this._resizeRaf);
+    for (const { el } of this._els || []) this._cancelPress(el);
+    this._lastWidth = undefined;
     window.removeEventListener("launcher-card-replay", this._onReplay);
     window.removeEventListener("resize", this._onResize);
     SEARCH_CARDS.delete(this);
@@ -638,32 +1076,45 @@ class LauncherCard extends HTMLElement {
       return;
     }
     const bar = input.parentElement;
-    input.placeholder = this._config.search_placeholder || (this._config.search_type_anywhere ? "Type to search apps" : "Search apps");
+    const what = this._sections.length ? "apps and Home Assistant" : "apps";
+    input.placeholder = this._config.search_placeholder || (this._config.search_type_anywhere ? `Type to search ${what}` : `Search ${what}`);
     input.value = this._query || "";
     input.addEventListener("input", () => this._filter(input.value));
+    input.addEventListener("focus", () => this._prepareHa());
     input.addEventListener("keydown", (e) => {
+      if (e.isComposing) return;
       if (e.key === "Escape") {
-        input.value = "";
-        this._filter("");
+        this._clearSearch();
         input.blur();
       } else if (e.key === "Enter") {
+        if (e.repeat || !this._query.trim()) return;
         const first = this._els.find((x) => !x.el.classList.contains("filtered"));
-        if (first && this._query) this._act(first.app, "tap");
+        if (first) this._act(first.app, "tap");
+        else this._activateResult(this._resultButtons()[0], e);
       } else if (e.key === "ArrowDown") {
         const first = this._els.find((x) => !x.el.classList.contains("filtered"));
-        if (first) {
+        const target = first ? first.el : this._resultButtons()[0];
+        if (target) {
           e.preventDefault();
-          first.el.focus();
+          target.focus();
         }
       }
     });
     bar.querySelector(".clear").addEventListener("click", (e) => {
       e.preventDefault();
-      input.value = "";
-      this._filter("");
+      this._clearSearch();
       input.focus();
     });
+    this._rows = null;
+    this._resultKey = null;
+    this._bindResults();
     this._filter(input.value);
+  }
+
+  _clearSearch() {
+    if (!this._searchInput) return;
+    this._searchInput.value = "";
+    this._filter("");
   }
 
   _filter(q) {
@@ -680,12 +1131,284 @@ class LauncherCard extends HTMLElement {
       }
     }
     const root = this.shadowRoot;
-    root.querySelector("ha-card").classList.toggle("searching", words.length > 0);
+    const searching = words.length > 0;
+    const results = this._renderResults(searching ? q : "");
+    const card = root.querySelector("ha-card");
+    card.classList.toggle("searching", searching);
+    card.classList.toggle("no-apps", searching && !shown && this._sections.length > 0);
+    const appsTitle = root.querySelector(".apps-title");
+    if (appsTitle) appsTitle.hidden = !searching || !shown;
     const bar = root.querySelector(".search");
     if (bar) bar.classList.toggle("has", q.length > 0);
-    root.querySelector(".empty").hidden = shown > 0 || !this._els.length || !words.length;
+    root.querySelector(".empty").hidden = shown > 0 || results > 0 || !searching || !(this._els.length || this._sections.length);
     this._paginate();
     this._scheduleLayout();
+  }
+
+
+  _prepareHa() {
+    if (!this._sections.length || !this._hass || this._haLoading) return;
+    const types = [...new Set(this._sections.flatMap((s) => s.types))];
+    const loading = loadHaData(this._hass, types);
+    if (!loading) return;
+    this._haLoading = true;
+    loading.then(() => {
+      this._haLoading = false;
+      if (this._query && this.isConnected) this._filter(this._query);
+    });
+  }
+
+  _acceptResult(item) {
+    if (!item.entity) return true;
+    const c = this._config;
+    if (item.hidden && !c.search_hidden_entities) return false;
+    if (item.diagnostic && !c.search_diagnostic_entities) return false;
+    return !(this._searchExclude && this._searchExclude.test(item.entity));
+  }
+
+  _renderResults(q) {
+    const box = this.shadowRoot.querySelector(".results");
+    if (!box) return 0;
+    const c = this._config;
+    const active = this._hass && q.trim().length >= Math.max(1, num(c.search_min_chars, 2));
+    if (q !== this._resultQuery) this._more = {};
+    this._resultQuery = q;
+    if (!active) {
+      this._rows = new Map();
+      this._resultKey = "";
+      box.textContent = "";
+      box.hidden = true;
+      return 0;
+    }
+    this._prepareHa();
+    const loc = localizer(this._hass);
+    let total = 0;
+    const groups = searchHa(this._hass, this._sections, q, (item) => this._acceptResult(item))
+      .map((items, i) => {
+        total += items.length;
+        const limit = Math.max(1, Math.round(this._sections[i].limit || num(c.search_limit, 5))) + (this._more[i] || 0);
+        return { i, title: sectionTitle(this._sections[i], loc), items: items.slice(0, limit), left: Math.max(0, items.length - limit) };
+      })
+      .filter((g) => g.items.length);
+    const key = JSON.stringify(groups.map((g) => [g.title, g.left, g.items.map((x) => [x.key, x.primary, x.secondary])]));
+    if (key === this._resultKey) return total;
+    this._resultKey = key;
+
+    const old = this._rows || new Map();
+    this._rows = new Map();
+    const nodes = [];
+    for (const g of groups) {
+      const title = document.createElement("div");
+      title.className = "sec-title";
+      title.textContent = g.title;
+      const list = document.createElement("div");
+      list.className = "list";
+      for (const item of g.items) {
+        const same = old.get(item.key);
+        const row = same && same.item.primary === item.primary && same.item.secondary === item.secondary ? same : this._buildResult(item);
+        row.item = item;
+        this._rows.set(item.key, row);
+        row.el.classList.toggle("first", this._rows.size === 1);
+        list.appendChild(row.el);
+      }
+      nodes.push(title, list);
+      if (g.left) {
+        const more = document.createElement("button");
+        more.className = "more";
+        more.dataset.section = g.i;
+        more.textContent = `Show more (${g.left})`;
+        nodes.push(more);
+      }
+    }
+    box.replaceChildren(...nodes);
+    box.hidden = !nodes.length;
+    this._updateResults();
+    return total;
+  }
+
+  _buildResult(item) {
+    const c = this._config;
+    const el = document.createElement("div");
+    el.className = "res";
+    el.dataset.key = item.key;
+    el.innerHTML = `<button class="main"><span class="ico"></span><span class="txt"><span class="l1"></span><span class="l2"></span></span><span class="st"></span></button>`;
+    const $ = (s) => el.querySelector(s);
+    const row = { el, item, sub: $(".l2"), state: $(".st") };
+    $(".l1").textContent = item.primary;
+    $(".l2").textContent = [item.secondary, item.entity && c.search_show_entity_id && item.entity].filter(Boolean).join(" · ");
+    row.icon = this._resultIcon(item);
+    $(".ico").appendChild(row.icon);
+    if (item.domain) el.style.setProperty("--res-on", `var(--state-${item.domain}-active-color, var(--state-active-color, #ffc107))`);
+    const control = item.entity && ENTITY_CONTROLS[item.domain];
+    if (control && c.search_quick_controls) {
+      const info = c.search_entity_tap === "control";
+      const label = info ? "Details" : control === "toggle" ? "Toggle" : "Run";
+      row.ctl = document.createElement("button");
+      row.ctl.className = "ctl";
+      row.ctl.title = label;
+      row.ctl.setAttribute("aria-label", `${label}: ${item.primary}`);
+      const icon = document.createElement("ha-icon");
+      icon.setAttribute("icon", info ? "mdi:information-outline" : control === "toggle" ? "mdi:power" : "mdi:play");
+      row.ctl.appendChild(icon);
+      el.appendChild(row.ctl);
+    }
+    return row;
+  }
+
+  _resultIcon(item) {
+    const hass = this._hass;
+    const plain = (name) => {
+      const ic = document.createElement("ha-icon");
+      ic.setAttribute("icon", name);
+      return ic;
+    };
+    const picture = (src, className, fallback) => {
+      const img = document.createElement("img");
+      img.alt = "";
+      img.className = className;
+      img.addEventListener("error", () => img.replaceWith(plain(fallback)), { once: true });
+      img.src = hass.hassUrl && src.startsWith("/") ? hass.hassUrl(src) : src;
+      return img;
+    };
+    if (item.entity) {
+      const st = hass.states[item.entity];
+      const attr = (st && st.attributes) || {};
+      const fallback = attr.icon || DOMAIN_ICONS[item.domain] || "mdi:bookmark";
+      if (attr.entity_picture && item.domain !== "camera") return picture(String(attr.entity_picture), "pic", fallback);
+      if (!customElements.get("ha-state-icon")) return plain(fallback);
+      return document.createElement("ha-state-icon");
+    }
+    if (item.image) return picture(item.image, "", item.icon);
+    if (item.brand && customElements.get("ha-domain-icon")) {
+      const ic = document.createElement("ha-domain-icon");
+      ic.hass = hass;
+      ic.domain = item.brand;
+      ic.brandFallback = true;
+      return ic;
+    }
+    return plain(item.icon);
+  }
+
+  _updateResults() {
+    if (!this._rows || !this._rows.size || !this._hass) return;
+    const hass = this._hass;
+    for (const row of this._rows.values()) {
+      const { item, el } = row;
+      if (!item.entity) continue;
+      const st = hass.states[item.entity];
+      if (row.st === st && row.known) continue;
+      row.st = st;
+      row.known = true;
+      const s = st ? String(st.state) : "unavailable";
+      const gone = s === "unavailable";
+      if (row.icon.localName === "ha-state-icon") {
+        row.icon.hass = hass;
+        row.icon.stateObj = st;
+      }
+      const stateless = STATELESS_DOMAINS.includes(item.domain);
+      el.classList.toggle("on", !stateless && !INACTIVE_STATES.includes(s) && !["locked", "disarmed"].includes(s) && item.domain !== "sensor");
+      el.classList.toggle("unavail", gone);
+      if (row.ctl) row.ctl.hidden = gone && this._config.search_entity_tap !== "control";
+      if (this._config.search_show_state) {
+        const unit = st && st.attributes && st.attributes.unit_of_measurement;
+        row.state.textContent = !st || (stateless && !gone) ? "" : hass.formatEntityState ? hass.formatEntityState(st) : unit ? `${s} ${unit}` : s;
+      }
+    }
+  }
+
+  _resultButtons() {
+    return [...this.shadowRoot.querySelectorAll(".results .main, .results .more")];
+  }
+
+  _bindResults() {
+    const box = this.shadowRoot.querySelector(".results");
+    if (!box) return;
+    box.addEventListener("click", (e) => {
+      const b = e.target.closest("button");
+      if (b) this._activateResult(b, e);
+    });
+    box.addEventListener("keydown", (e) => {
+      if (e.repeat && (e.key === "Enter" || e.key === " ")) return e.preventDefault();
+      if (e.key === "Escape") {
+        this._clearSearch();
+        this._searchInput.focus();
+        return;
+      }
+      if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+      e.preventDefault();
+      const all = this._resultButtons();
+      const from = e.target.closest(".res");
+      const next = all.indexOf(from ? from.querySelector(".main") : e.target) + (e.key === "ArrowDown" ? 1 : -1);
+      if (all[next]) return all[next].focus();
+      if (next >= 0) return;
+      const apps = this._els.filter((x) => !x.el.classList.contains("filtered"));
+      if (apps.length) apps[apps.length - 1].el.focus();
+      else this._searchInput.focus();
+    });
+  }
+
+  _activateResult(button, e) {
+    if (!button) return;
+    if (button.classList.contains("more")) {
+      const i = button.dataset.section;
+      const at = this._resultButtons().indexOf(button);
+      this._more[i] = (this._more[i] || 0) + 25;
+      this._filter(this._query);
+      const next = this._resultButtons()[at];
+      if (next && !e.detail) next.focus({ preventScroll: true });
+      return;
+    }
+    const row = this._rows.get(button.closest(".res").dataset.key);
+    if (!row) return;
+    const { item } = row;
+    if (this._config.haptic) this._fire("haptic", "light");
+    if (item.ask) return this._askAssist(row);
+    if (item.entity) {
+      const control = ENTITY_CONTROLS[item.domain];
+      const wantsControl = (this._config.search_entity_tap === "control") !== button.classList.contains("ctl");
+      if (control && wantsControl && row.st && row.st.state !== "unavailable") {
+        const [domain, service] = control === "toggle" ? ["homeassistant", "toggle"] : control.split(".");
+        this._call(domain, service, { entity_id: item.entity });
+        return;
+      }
+      this._fire("hass-more-info", { entityId: item.entity });
+    } else if (item.service) {
+      if (item.confirm && !window.confirm(item.confirm)) return;
+      const [domain, service] = item.service.split(".");
+      this._call(domain, service, {}).then((ok) => ok && !item.confirm && this._fire("hass-notification", { message: `${item.primary} ✓` }));
+    } else if (item.shortcut) {
+      window.dispatchEvent(new CustomEvent("hass-quick-bar-trigger", { detail: new KeyboardEvent("keydown", { key: item.shortcut, cancelable: true }) }));
+    } else if (item.path) {
+      this._navigate(item.path, e.ctrlKey || e.metaKey);
+    }
+    if (this._config.search_clear_after) this._clearSearch();
+  }
+
+  async _askAssist(row) {
+    if (row.busy) return;
+    row.busy = true;
+    const hass = this._hass;
+    const show = (text) => {
+      row.sub.classList.add("answer");
+      row.sub.textContent = text;
+    };
+    show("…");
+    try {
+      const msg = { type: "conversation/process", text: row.item.ask, language: hass.language };
+      try {
+        const { pipelines, preferred_pipeline: id } = await hass.callWS({ type: "assist_pipeline/pipeline/list" });
+        const p = pipelines.find((x) => x.id === id);
+        if (p && p.conversation_engine) msg.agent_id = p.conversation_engine;
+        if (p && p.conversation_language && p.conversation_language !== "*") msg.language = p.conversation_language;
+      } catch (err) {
+      }
+      const res = await hass.callWS(msg);
+      const speech = (res && res.response && res.response.speech) || {};
+      show((speech.plain && speech.plain.speech) || "Done");
+    } catch (err) {
+      show((err && err.message) || "Assist is not available");
+    }
+    row.busy = false;
   }
 
   _captureKey(e) {
@@ -721,7 +1444,7 @@ class LauncherCard extends HTMLElement {
   }
 
   _layout() {
-    if (!this.shadowRoot || !this._config) return;
+    if (!this.shadowRoot || !this._config || !this.clientWidth) return;
     this._ownLayout = true;
     this._laidWidth = Math.round(this.clientWidth);
     requestAnimationFrame(() =>
@@ -738,6 +1461,7 @@ class LauncherCard extends HTMLElement {
     if (cols) {
       for (const grid of grids) {
         const w = grid.clientWidth;
+        if (!w) continue;
         const pitch = this._spread() && cols > 1 ? (w - m.cellW) / (cols - 1) : w / cols;
         if (!pitch) continue;
         const gap = `${Math.max(4, Math.round(pitch - m.cellH))}px`;
@@ -1004,6 +1728,7 @@ class LauncherCard extends HTMLElement {
     this._hass = hass;
     if (first && this._config && this._config.apps.some((a) => keywordList(a.users).length)) this._render();
     else this._update();
+    this._updateResults();
   }
 
   getCardSize() {
@@ -1221,6 +1946,40 @@ class LauncherCard extends HTMLElement {
         .search.has .clear{display:flex}
         .searching .app.first .badge{outline:2px solid var(--primary-color);outline-offset:3px}`);
     }
+    if (this._sections.length) {
+      add(`.no-apps .pages,.no-apps .dots{display:none}
+        .sec-title{padding:0 8px;font-size:13px;font-weight:600;color:var(--secondary-text-color);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .apps-title{margin:${pad}px ${m.side}px 0}
+        .results{margin:0 ${m.side}px ${pad}px}
+        .no-apps .results{margin-top:${pad}px}
+        .results[hidden]{display:none}
+        .results .sec-title:not(:first-child){margin-top:16px}
+        .list{display:grid;grid-template-columns:repeat(auto-fill,minmax(min(100%,280px),1fr));gap:2px 12px;margin-top:4px}
+        .res{display:flex;align-items:center;min-width:0;border-radius:12px;transition:background-color .15s ease}
+        .results button{border:none;background:none;margin:0;font:inherit;color:inherit;cursor:pointer;outline:none;-webkit-tap-highlight-color:transparent;touch-action:manipulation}
+        .res .main{flex:1;min-width:0;display:flex;align-items:center;gap:12px;min-height:52px;padding:6px 8px;box-sizing:border-box;border-radius:inherit;text-align:left}
+        .res .ico{flex:none;width:36px;height:36px;border-radius:10px;display:flex;align-items:center;justify-content:center;overflow:hidden;
+          background:rgba(127,127,127,.12);color:var(--state-icon-color,var(--secondary-text-color));--mdc-icon-size:22px}
+        .res.on .ico{color:var(--res-on,var(--state-active-color,#ffc107))}
+        .results ha-icon,.results ha-state-icon,.results ha-domain-icon{--mdc-icon-size:22px;display:flex;color:inherit;filter:none}
+        .results img{width:26px;height:26px;filter:none}
+        .results img.pic{width:100%;height:100%;object-fit:cover}
+        .res .txt{flex:1;min-width:0;display:flex;flex-direction:column}
+        .res .l1,.res .l2,.res .st{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+        .res .l1{font-size:14px;line-height:20px;color:var(--primary-text-color)}
+        .res .l2{font-size:12px;line-height:16px;color:var(--secondary-text-color)}
+        .res .l2:empty,.res .st:empty{display:none}
+        .res .l2.answer{white-space:pre-wrap;overflow:visible;font-size:14px;line-height:20px;color:var(--primary-text-color);user-select:text;-webkit-user-select:text}
+        .res .st{flex:none;max-width:40%;font-size:13px;color:var(--secondary-text-color)}
+        .res .ctl{flex:none;width:40px;height:40px;padding:0;margin-right:4px;border-radius:50%;display:flex;align-items:center;justify-content:center;color:var(--secondary-text-color)}
+        .res.on .ctl{color:var(--primary-color)}
+        .res.unavail{opacity:.55}
+        .res .ctl[hidden]{display:none}
+        .results .more{margin-top:4px;padding:8px;font-size:13px;font-weight:500;color:var(--primary-color);border-radius:8px}
+        .no-apps .res.first{box-shadow:inset 0 0 0 2px var(--primary-color)}
+        .results button:focus-visible{box-shadow:inset 0 0 0 2px var(--primary-color)}
+        @media (hover:hover){.res .main:hover,.res .ctl:hover,.results .more:hover{background:rgba(127,127,127,.1)}}`);
+    }
     add(`.app.filtered{display:none}`);
 
     add(`.app{display:flex;flex-direction:column;align-items:center;gap:${m.labelGap}px;width:100%;min-width:0;contain:layout style;
@@ -1349,12 +2108,15 @@ class LauncherCard extends HTMLElement {
         ${c.search ? `<label class="search"><ha-icon icon="mdi:magnify"></ha-icon>
           <input type="search" autocomplete="off" spellcheck="false" enterkeyhint="go">
           <button class="clear" title="Clear"><ha-icon icon="mdi:close"></ha-icon></button></label>` : ""}
+        ${this._sections.length ? `<div class="sec-title apps-title" hidden></div>` : ""}
         <div class="pages${c.pages ? " paged" : ""}"><div class="page"><div class="grid"></div></div></div>
         <div class="dots" hidden></div>
-        <div class="empty" hidden>No apps found</div>
+        ${this._sections.length ? `<div class="results" hidden></div>` : ""}
+        <div class="empty" hidden>${this._sections.length ? "Nothing found" : "No apps found"}</div>
       </ha-card>`;
     if (this._offscreen) this.shadowRoot.querySelector("ha-card").classList.add("offscreen");
     if (c.title) this.shadowRoot.querySelector(".title").textContent = c.title;
+    if (this._sections.length) this.shadowRoot.querySelector(".apps-title").textContent = c.search_apps_title;
 
     const gridEl = this.shadowRoot.querySelector(".grid");
     const style = styleName(c.badge_style);
@@ -1407,13 +2169,13 @@ class LauncherCard extends HTMLElement {
 
       const notify = c.notifications && hasNotifyConfig(app) ? document.createElement("div") : null;
       if (notify) {
-      notify.className = "notify";
-      if (app.notify_color) notify.style.setProperty("--notify-color", css(app.notify_color));
-      if (app.notify_text !== undefined && app.notify_text !== "" && !app.notify_entity) {
-        notify.textContent = String(app.notify_text);
-        notify.classList.add("show");
-      }
-      wrap.appendChild(notify);
+        notify.className = "notify";
+        if (app.notify_color) notify.style.setProperty("--notify-color", css(app.notify_color));
+        if (app.notify_text !== undefined && app.notify_text !== "" && !app.notify_entity) {
+          notify.textContent = String(app.notify_text);
+          notify.classList.add("show");
+        }
+        wrap.appendChild(notify);
       }
 
       if (c.entity_states && c.active_indicator && app.entity) {
@@ -1482,7 +2244,7 @@ class LauncherCard extends HTMLElement {
         const s = raw === undefined || raw === null ? "" : String(raw);
         const n = Number(s);
         let text = null;
-        if (s !== "" && !isNaN(n)) text = n > 0 ? (n > 99 ? "99+" : String(Math.round(n))) : null;
+        if (s !== "" && !isNaN(n)) text = n > 0 ? (n > 99 ? "99+" : String(Math.max(1, Math.round(n)))) : null;
         else if (["on", "true", "problem", "home", "open", "unlocked"].includes(s.toLowerCase())) text = "";
         notify.classList.toggle("show", text !== null);
         notify.classList.toggle("dot", text === "");
@@ -1599,8 +2361,12 @@ class LauncherCard extends HTMLElement {
     root.addEventListener("keydown", (e) => {
       const item = itemOf(e);
       if (!item) return;
-      if (e.key === "Enter" || e.key === " ") {
+      if (e.key === "Escape" && this._query) {
+        this._clearSearch();
+        this._searchInput.focus();
+      } else if (e.key === "Enter" || e.key === " ") {
         e.preventDefault();
+        if (e.repeat) return;
         tapped(item.el);
         this._act(item.app, "tap");
       } else if (["ArrowLeft", "ArrowRight", "ArrowUp", "ArrowDown", "Home", "End"].includes(e.key)) {
@@ -1620,6 +2386,10 @@ class LauncherCard extends HTMLElement {
     const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -cols, ArrowDown: cols, Home: -i, End: list.length - 1 - i }[key];
     const j = i + step;
     if (j < 0 && key === "ArrowUp" && this._searchInput) return this._searchInput.focus();
+    if (key === "ArrowDown" && el.offsetTop === list[list.length - 1].offsetTop) {
+      const result = this._resultButtons()[0];
+      if (result) return result.focus();
+    }
     const target = list[Math.max(0, Math.min(list.length - 1, j))];
     if (target) target.focus();
   }
@@ -1640,26 +2410,20 @@ class LauncherCard extends HTMLElement {
   _act(app, kind) {
     const a = this._resolve(app, kind);
     if (!a || !a.action || a.action === "none") return;
-    if (a.confirmation) {
+    const user = this._hass && this._hass.user;
+    const exempt = a.confirmation && Array.isArray(a.confirmation.exemptions) && a.confirmation.exemptions.some((x) => x && user && x.user === user.id);
+    if (a.confirmation && !exempt) {
       const text = a.confirmation.text || `Are you sure you want to run "${app.name || a.action}"?`;
       if (!window.confirm(text)) return;
     }
     if (this._config.haptic) this._fire("haptic", kind === "hold" ? "medium" : "light");
     const entity = a.entity || app.entity;
+    if (this._query && this._config.search_clear_after) this._clearSearch();
 
     switch (a.action) {
-      case "navigate": {
-        const path = safePath(a.navigation_path);
-        if (!path) return this._warn(`navigation to "${a.navigation_path}" was blocked`);
-        if (a.new_tab) {
-          window.open(path, "_blank", "noopener");
-          return;
-        }
-        if (a.navigation_replace) window.history.replaceState(null, "", path);
-        else window.history.pushState(null, "", path);
-        this._fire("location-changed", { replace: !!a.navigation_replace }, window);
+      case "navigate":
+        this._navigate(a.navigation_path, a.new_tab, a.navigation_replace);
         return;
-      }
       case "url": {
         const url = safeUrl(a.url_path);
         if (!url) return a.url_path && this._warn(`opening "${a.url_path}" was blocked`);
@@ -1687,11 +2451,25 @@ class LauncherCard extends HTMLElement {
     }
   }
 
-  _call(domain, service, data, target) {
+  _navigate(to, newTab, replace) {
+    const path = safePath(to);
+    if (!path) return this._warn(`navigation to "${to}" was blocked`);
+    if (newTab) {
+      window.open(path, "_blank", "noopener");
+      return;
+    }
+    if (replace) window.history.replaceState(null, "", path);
+    else window.history.pushState(null, "", path);
+    this._fire("location-changed", { replace: !!replace }, window);
+  }
+
+  async _call(domain, service, data, target) {
     try {
-      Promise.resolve(this._hass.callService(domain, service, data, target)).catch((err) => this._warn((err && err.message) || err));
+      await this._hass.callService(domain, service, data, target);
+      return true;
     } catch (err) {
       this._warn((err && err.message) || err);
+      return false;
     }
   }
 
@@ -1969,7 +2747,6 @@ class LauncherColorPicker extends HTMLElement {
 
 
 const HELPER_KEYS = ["columns_mode", "columns_count", "radius_mode", "radius_value", "rows_mode", "rows_count"];
-const COLOR_KEYS = ["color", "color2", "badge_color", "icon_color", "notify_color"];
 
 const opt = (o) => Object.entries(o).map(([value, label]) => ({ value, label }));
 const grid = (...schema) => ({ type: "grid", name: "", schema });
@@ -1982,6 +2759,7 @@ const PRESS_ANIMATIONS = { none: "None", shrink: "Shrink", push: "Push down", sp
 const EDITOR_TABS = [
   { id: "apps", label: "Apps", icon: "mdi:apps" },
   { id: "layout", label: "Layout", icon: "mdi:view-grid-outline" },
+  { id: "search", label: "Search", icon: "mdi:magnify" },
   { id: "badges", label: "Badges", icon: "mdi:palette-outline" },
   { id: "names", label: "Names", icon: "mdi:format-text" },
   { id: "effects", label: "Effects", icon: "mdi:creation-outline" },
@@ -2020,11 +2798,31 @@ const GENERAL_SCHEMAS = {
       { name: "page_gap", label: "Gap between pages (px)", selector: { number: { min: 0, max: 120, mode: "box" } } }
     ),
     { name: "card_background", label: "Card background", selector: { boolean: {} } },
+  ],
+  search: [
     grid(
       { name: "search", label: "Search bar", selector: { boolean: {} } },
-      { name: "search_type_anywhere", label: "Type anywhere to search", selector: { boolean: {} } }
+      { name: "search_type_anywhere", label: "Type anywhere to search", selector: { boolean: {} } },
+      { name: "search_ha", label: "Include results from Home Assistant", selector: { boolean: {} } },
+      { name: "search_clear_after", label: "Clear search after opening a result", selector: { boolean: {} } }
     ),
     { name: "search_placeholder", label: "Search placeholder text", selector: { text: {} } },
+  ],
+  searchha: [
+    grid(
+      { name: "search_apps_title", label: "Heading above the apps", selector: { text: {} } },
+      { name: "search_min_chars", label: "Start after this many characters", selector: { number: { min: 1, max: 5, mode: "box" } } },
+      { name: "search_limit", label: "Results per section (before “Show more”)", selector: { number: { min: 1, max: 50, mode: "box" } } },
+      { name: "search_entity_tap", label: "Tapping an entity", selector: { select: { mode: "dropdown", options: opt({ "more-info": "Shows its details", control: "Toggles or runs it (if possible)" }) } } }
+    ),
+    grid(
+      { name: "search_quick_controls", label: "Quick control button", selector: { boolean: {} } },
+      { name: "search_show_state", label: "Show entity state", selector: { boolean: {} } },
+      { name: "search_show_entity_id", label: "Show entity ID", selector: { boolean: {} } },
+      { name: "search_hidden_entities", label: "Include hidden entities", selector: { boolean: {} } },
+      { name: "search_diagnostic_entities", label: "Include diagnostic & configuration entities", selector: { boolean: {} } }
+    ),
+    { name: "search_exclude", label: "Never show these entities (comma separated, * = anything, e.g. sensor.*_linkquality, update.*)", selector: { text: {} } },
   ],
   badges: [
     { name: "badge_style", label: "Badge style", selector: { select: { mode: "dropdown", options: opt(BADGE_STYLES) } } },
@@ -2124,6 +2922,14 @@ const APP_SCHEMAS = {
   ],
 };
 
+const SECTION_SCHEMA = [
+  { name: "title", label: "Title (empty = automatic)", selector: { text: {} } },
+  { name: "content", label: "Show in this section", selector: { select: { multiple: true, mode: "list", options: opt(SEARCH_TYPES) } } },
+  { name: "limit", label: "Results before “Show more” (empty = same as above)", selector: { number: { min: 1, max: 50, mode: "box" } } },
+  { name: "domains", label: "Only entities of these domains (comma separated, e.g. scene, script)", selector: { text: {} } },
+  { name: "exclude_domains", label: "Skip entities of these domains (comma separated)", selector: { text: {} } },
+];
+
 const EDITOR_CSS = `
   .ver { text-align:right; line-height:1.25; margin-bottom:8px; }
   .ver .n { font-weight:500; color:var(--primary-text-color); }
@@ -2152,7 +2958,7 @@ const EDITOR_CSS = `
   .chip { width:28px; height:28px; border-radius:8px; flex:none; display:flex; align-items:center; justify-content:center;
           background:linear-gradient(145deg, var(--c1, #4facfe), var(--c2, #1d5fe0)); color:#fff; --mdc-icon-size:18px; overflow:hidden; }
   .chip img { width:70%; height:70%; object-fit:contain; }
-  .label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; }
+  .label { flex:1; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; color:var(--primary-text-color); }
   .label small { display:block; font-weight:400; font-size:11px; color:var(--secondary-text-color); overflow:hidden; text-overflow:ellipsis; }
   .btns { display:flex; gap:2px; }
   .btns button { cursor:pointer; border:none; background:none; border-radius:50%; width:32px; height:32px; padding:0;
@@ -2160,6 +2966,7 @@ const EDITOR_CSS = `
   .btns button:hover:not(:disabled) { background:var(--secondary-background-color); color:var(--primary-text-color); }
   .btns button:disabled { opacity:.3; cursor:default; }
   .body { padding:10px 12px 12px; }
+  .add.plain { background:none; color:var(--primary-color); border:1px solid var(--divider-color); }
   .presets { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 10px; }
   .preset { width:30px; height:30px; border-radius:9px; border:none; padding:0; cursor:pointer; flex:none;
             background:linear-gradient(145deg, var(--c1), var(--c2)); box-shadow:0 1px 3px rgba(0,0,0,.25);
@@ -2175,6 +2982,7 @@ class LauncherCardEditor extends HTMLElement {
   constructor() {
     super();
     this._open = new Set();
+    this._openSections = new Set();
     this._tab = "apps";
     this._appTab = new Map();
     this._root = this.attachShadow({ mode: "open" });
@@ -2351,7 +3159,7 @@ class LauncherCardEditor extends HTMLElement {
       panels[t.id] = document.createElement("div");
     }
     queueMicrotask(() => select(tabs.some((t) => t.id === current) ? current : tabs[0].id));
-    return { bar, panels };
+    return { bar, panels, select };
   }
 
   _build() {
@@ -2376,7 +3184,11 @@ class LauncherCardEditor extends HTMLElement {
       const f = this._form(schema, (v, keys) => this._onGeneral(v, keys));
       this._generalForms.push(f);
       if (id === "features") panels.effects.appendChild(this._section("Features (turn off what you don't use for better performance)", f));
-      else if (id === "iconshadow") panels.badges.appendChild(this._section("Icon shadow", f, this._globalPicker("icon_shadow_color", "Shadow color (empty = automatic)", "auto")));
+      else if (id === "searchha") {
+        this._haPanel = document.createElement("div");
+        this._haPanel.append(this._section("Home Assistant results", f), this._buildSections());
+        panels.search.appendChild(this._haPanel);
+      } else if (id === "iconshadow") panels.badges.appendChild(this._section("Icon shadow", f, this._globalPicker("icon_shadow_color", "Shadow color (empty = automatic)", "auto")));
       else panels[id].appendChild(f);
     }
     panels.badges.appendChild(
@@ -2414,14 +3226,15 @@ class LauncherCardEditor extends HTMLElement {
     this._sync();
   }
 
-  _buildRow(i) {
+  _rowShell(open, i, onOpen) {
     const details = document.createElement("details");
     details.className = "app-box";
     details.addEventListener("toggle", () => {
       if (details.open) {
-        this._open.add(i);
+        open.add(i);
+        onOpen();
         this._pushHass();
-      } else this._open.delete(i);
+      } else open.delete(i);
     });
 
     const summary = document.createElement("summary");
@@ -2440,6 +3253,123 @@ class LauncherCardEditor extends HTMLElement {
       btns.appendChild(b);
       return b;
     };
+    details.appendChild(summary);
+    return { details, mk, chip: summary.querySelector(".chip"), title: summary.querySelector(".label span"), sub: summary.querySelector(".label small") };
+  }
+
+
+  _sectionList() {
+    const list = this._config.search_sections;
+    return Array.isArray(list) ? list : DEFAULT_SECTIONS;
+  }
+
+  _setSections(list, structural) {
+    const next = { ...this._config };
+    if (list) next.search_sections = list;
+    else delete next.search_sections;
+    this._emit(next);
+    if (structural) this._syncSections();
+  }
+
+  _buildSections() {
+    this._sectionsEl = document.createElement("div");
+    this._sectionRows = [];
+    const button = (text, plain, fn) => {
+      const b = document.createElement("button");
+      b.className = plain ? "add plain" : "add";
+      b.textContent = text;
+      b.addEventListener("click", fn);
+      return b;
+    };
+    const hint = document.createElement("div");
+    hint.className = "hint";
+    hint.textContent =
+      "Matching apps always come first, followed by these sections in this order. Something that fits several sections is listed in one of them; sections limited to certain domains choose first. Devices, areas, settings, Home Assistant apps, commands and actions are only available to administrators.";
+    return this._section(
+      "Sections",
+      this._sectionsEl,
+      button("+ Add section", false, () => {
+        const list = [...this._sectionList(), { title: "New section", content: ["entities"] }];
+        this._openSections.add(list.length - 1);
+        this._setSections(list, true);
+      }),
+      button("Reset to default sections", true, () => {
+        this._openSections.clear();
+        this._setSections(null, true);
+      }),
+      hint
+    );
+  }
+
+  _buildSectionRow(i) {
+    const row = this._rowShell(this._openSections, i, () => {
+      if (row.form) return;
+      row.form = this._form(SECTION_SCHEMA, (v, keys) => {
+        const next = { ...this._sectionList()[i] };
+        for (const k of keys) {
+          if (v[k] === undefined || v[k] === "" || v[k] === null) delete next[k];
+          else next[k] = v[k];
+        }
+        this._setSections(this._sectionList().map((s, j) => (j === i ? next : s)), false);
+        this._syncSectionRow(i);
+      });
+      const body = document.createElement("div");
+      body.className = "body";
+      body.appendChild(row.form);
+      row.details.appendChild(body);
+      this._syncSectionRow(i, true);
+    });
+    const move = (d) => {
+      const list = [...this._sectionList()];
+      [list[i], list[i + d]] = [list[i + d], list[i]];
+      const a = this._openSections.has(i), b = this._openSections.has(i + d);
+      this._openSections.delete(i); this._openSections.delete(i + d);
+      if (a) this._openSections.add(i + d);
+      if (b) this._openSections.add(i);
+      this._setSections(list, true);
+    };
+    row.up = row.mk("mdi:arrow-up", "Move up", () => move(-1));
+    row.down = row.mk("mdi:arrow-down", "Move down", () => move(1));
+    row.mk("mdi:delete-outline", "Remove", () => {
+      this._openSections = new Set([...this._openSections].filter((x) => x !== i).map((x) => (x > i ? x - 1 : x)));
+      this._setSections(this._sectionList().filter((_, j) => j !== i), true);
+    });
+    const ic = document.createElement("ha-icon");
+    ic.setAttribute("icon", "mdi:format-list-bulleted");
+    row.chip.appendChild(ic);
+    return row;
+  }
+
+  _syncSections() {
+    if (!this._sectionsEl) return;
+    const list = this._sectionList();
+    if (list.length !== this._sectionRows.length) {
+      this._sectionRows = list.map((_, i) => this._buildSectionRow(i));
+      this._sectionsEl.replaceChildren(...this._sectionRows.map((r) => r.details));
+    }
+    list.forEach((_, i) => this._syncSectionRow(i, true));
+  }
+
+  _syncSectionRow(i, withForm) {
+    const r = this._sectionRows[i];
+    const s = this._sectionList()[i] || {};
+    const [parsed] = searchSections([s]);
+    if (r.form && withForm) {
+      const text = (v) => keywordList(v).join(", ");
+      r.form.data = { ...s, content: parsed ? parsed.types : [], domains: text(s.domains), exclude_domains: text(s.exclude_domains) };
+    }
+    r.details.open = this._openSections.has(i);
+    r.up.disabled = i === 0;
+    r.down.disabled = i === this._sectionRows.length - 1;
+    const loc = this._hass ? localizer(this._hass) : () => "";
+    r.title.textContent = parsed ? sectionTitle(parsed, loc) : s.title || `Section ${i + 1}`;
+    r.sub.textContent = parsed ? parsed.types.map((t) => SEARCH_TYPES[t]).join(", ") : "Empty – choose what to show";
+  }
+
+
+  _buildRow(i) {
+    const row = this._rowShell(this._open, i, () => this._buildRowBody(i));
+    const { mk } = row;
     const move = (d) => {
       const apps = [...this._config.apps];
       [apps[i], apps[i + d]] = [apps[i + d], apps[i]];
@@ -2451,9 +3381,10 @@ class LauncherCardEditor extends HTMLElement {
       this._appTab.set(i, tb);
       this._appTab.set(i + d, ta);
       this._setApps(apps, true);
+      for (const [k, tab] of [[i, tb], [i + d, ta]]) if (this._rows[k].selectTab) this._rows[k].selectTab(tab || APP_TABS[0].id);
     };
-    const up = mk("mdi:arrow-up", "Move up", () => move(-1));
-    const down = mk("mdi:arrow-down", "Move down", () => move(1));
+    row.up = mk("mdi:arrow-up", "Move up", () => move(-1));
+    row.down = mk("mdi:arrow-down", "Move down", () => move(1));
     mk("mdi:content-copy", "Duplicate", () => {
       const apps = [...this._config.apps];
       apps.splice(i + 1, 0, { ...apps[i] });
@@ -2467,11 +3398,16 @@ class LauncherCardEditor extends HTMLElement {
       this._appTab = new Map([...this._appTab].filter(([k]) => k !== i).map(([k, v]) => [k > i ? k - 1 : k, v]));
       this._setApps(apps, true);
     });
-    details.appendChild(summary);
+    this._appsPanel.insertBefore(row.details, this._appsPanel.querySelector(".add"));
+    return row;
+  }
 
+  _buildRowBody(i) {
+    const row = this._rows[i];
+    if (!row || row.forms) return;
     const body = document.createElement("div");
     body.className = "body";
-    const { bar, panels } = this._tabs(APP_TABS, "subtab", this._appTab.get(i), (id) => this._appTab.set(i, id));
+    const { bar, panels, select } = this._tabs(APP_TABS, "subtab", this._appTab.get(i), (id) => this._appTab.set(i, id));
     body.appendChild(bar);
     Object.values(panels).forEach((p) => body.appendChild(p));
 
@@ -2538,24 +3474,14 @@ class LauncherCardEditor extends HTMLElement {
     });
     panels.colors.append(this._section("Presets", presetsEl), this._section("Custom", ...pickerEls));
 
-    details.appendChild(body);
-    this._appsPanel.insertBefore(details, this._appsPanel.querySelector(".add"));
-
-    return {
-      details,
-      forms,
-      pickers,
-      presetBtns,
-      up,
-      down,
-      chip: summary.querySelector(".chip"),
-      title: summary.querySelector(".label span"),
-      sub: summary.querySelector(".label small"),
-    };
+    Object.assign(row, { forms, pickers, presetBtns, selectTab: select });
+    row.details.appendChild(body);
+    this._syncRow(i, true);
   }
 
   _syncVisibility() {
     if (this._shadowColor) this._shadowColor.hidden = !this._config.name_shadow;
+    if (this._haPanel) this._haPanel.hidden = !(this._config.search && this._config.search_ha);
   }
 
   _sync() {
@@ -2563,6 +3489,7 @@ class LauncherCardEditor extends HTMLElement {
     (this._generalForms || []).forEach((f) => (f.data = flat));
     for (const [k, p] of Object.entries(this._globalPickers || {})) p.value = this._config[k] || "";
     this._syncVisibility();
+    this._syncSections();
     this._rows.forEach((_, i) => this._syncRow(i, true));
   }
 
@@ -2570,7 +3497,7 @@ class LauncherCardEditor extends HTMLElement {
     const r = this._rows[i];
     const app = (this._config.apps || [])[i];
     if (!r || !app) return;
-    if (withForm) {
+    if (withForm && r.forms) {
       const data = this._appData(app);
       r.forms.forEach((f) => (f.data = data));
     }
@@ -2584,13 +3511,15 @@ class LauncherCardEditor extends HTMLElement {
     r.chip.style.setProperty("--c1", cc[0]);
     r.chip.style.setProperty("--c2", cc[1]);
 
-    const preset = PRESETS[app.color] ? app.color : PRESETS[app.badge_color] ? app.badge_color : null;
-    for (const [name, b] of Object.entries(r.presetBtns)) b.classList.toggle("active", name === "" ? !app.color && !app.badge_color : name === preset);
-    r.pickers.color.value = preset ? PRESETS[preset][0] : app.color || app.badge_color || "";
-    r.pickers.color2.value = app.color2 || "";
-    r.pickers.color2.placeholder = preset ? PRESETS[preset][1] : "same";
-    r.pickers.icon_color.value = app.icon_color || "";
-    r.pickers.notify_color.value = app.notify_color || "";
+    if (r.pickers) {
+      const preset = PRESETS[app.color] ? app.color : PRESETS[app.badge_color] ? app.badge_color : null;
+      for (const [name, b] of Object.entries(r.presetBtns)) b.classList.toggle("active", name === "" ? !app.color && !app.badge_color : name === preset);
+      r.pickers.color.value = preset ? PRESETS[preset][0] : app.color || app.badge_color || "";
+      r.pickers.color2.value = app.color2 || "";
+      r.pickers.color2.placeholder = preset ? PRESETS[preset][1] : "same";
+      r.pickers.icon_color.value = app.icon_color || "";
+      r.pickers.notify_color.value = app.notify_color || "";
+    }
 
     const src = imageOf(app);
     const key = src || app.icon || "";
