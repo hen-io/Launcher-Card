@@ -1,5 +1,5 @@
 (() => { "use strict";
-const CARD_VERSION = "0.3.2";
+const CARD_VERSION = "0.4.0";
 
 const PRESETS = {
   blue: ["#4facfe", "#1d5fe0"],
