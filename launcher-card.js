@@ -1,5 +1,5 @@
 (() => { "use strict";
-const CARD_VERSION = "0.4.1";
+const CARD_VERSION = "0.4.2";
 
 const PRESETS = {
   blue: ["#4facfe", "#1d5fe0"],
@@ -87,6 +87,7 @@ const DEFAULTS = {
   search_clear_after: false,
   search_ha: false,
   search_apps_title: "Apps",
+  search_sort: "match",
   search_min_chars: 2,
   search_limit: 5,
   search_show_state: true,
@@ -538,6 +539,7 @@ const SETTINGS_PAGES = [
 
 const typeKey = (type) => `search_${type}`;
 
+const typeList = (v) => [...new Set(keywordList(v).map((t) => t.toLowerCase()).flatMap((t) => SEARCH_ALIASES[t] || [t]))].filter((t) => SEARCH_TYPES[t]);
 const listedSections = (config) => (Array.isArray(config.search_sections) ? config.search_sections : DEFAULT_SECTIONS);
 const listedTypes = (list) => searchSections(list).flatMap((s) => s.types);
 
@@ -550,20 +552,31 @@ function withSwitchedOn(config) {
   return [...list.slice(0, at), ...extra, ...list.slice(at)];
 }
 
-function searchSections(list, config = {}) {
-  const known = Object.keys(SEARCH_TYPES);
-  const domains = (v) => {
-    const l = keywordList(v).map((x) => x.toLowerCase());
-    return l.length ? new Set(l) : null;
+function orderedSections(config) {
+  const list = withSwitchedOn(config);
+  const order = typeList(config.search_order);
+  if (!order.length) return list;
+  const rank = (s) => {
+    const [parsed] = searchSections([s], config);
+    return Math.min(order.length, ...(parsed ? parsed.types : []).map((t) => order.indexOf(t)).filter((i) => i >= 0));
   };
+  return list.map((s) => [rank(s), s]).sort((a, b) => a[0] - b[0]).map(([, s]) => s);
+}
+
+const typeOrder = (config) => [...new Set([...typeList(config.search_order), ...listedTypes(orderedSections(config)), ...Object.keys(SEARCH_TYPES)])];
+const typeIsOn = (config, type) => (typeof config[typeKey(type)] === "boolean" ? config[typeKey(type)] : listedTypes(listedSections(config)).includes(type));
+
+function searchSections(list, config = {}) {
+  const order = typeList(config.search_order);
+  const rank = (t) => (order.includes(t) ? order.indexOf(t) : order.length);
   return list
     .filter((s) => s && typeof s === "object")
     .map((s) => ({
       title: s.title,
-      types: [...new Set(keywordList(s.content).map((t) => t.toLowerCase()).flatMap((t) => SEARCH_ALIASES[t] || [t]))].filter((t) => known.includes(t) && config[typeKey(t)] !== false),
+      types: typeList(s.content).filter((t) => config[typeKey(t)] !== false).sort((a, b) => rank(a) - rank(b)),
       limit: num(s.limit, 0),
-      include: domains(s.domains),
-      exclude: domains(s.exclude_domains),
+      include: globs(s.domains),
+      exclude: globs(s.exclude_domains),
     }))
     .filter((s) => s.types.length);
 }
@@ -571,6 +584,27 @@ function searchSections(list, config = {}) {
 function globs(spec) {
   const list = keywordList(spec).map((x) => x.toLowerCase().replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*+/g, ".*"));
   return list.length ? new RegExp(`^(?:${list.join("|")})$`) : null;
+}
+
+const pageIds = (id, item) => [id, id.replace(/^\//, ""), item.primary];
+const FILTERS = {
+  entities: { ids: (id, item) => [id, item.domain], what: "domains or entity IDs", only: "light, sensor.*_temperature", never: "update, sensor.*_linkquality" },
+  devices: { ids: (id, item) => [id, item.primary, item.brand], what: "names or integrations", only: "hue, Kitchen *", never: "mobile_app, *bridge*" },
+  areas: { ids: (id, item) => [id, item.primary], what: "names or area IDs", only: "Kitchen, Bed*", never: "Attic" },
+  dashboards: { ids: pageIds, what: "names or paths", only: "energy, dashboard-*", never: "logbook, history" },
+  views: { ids: pageIds, what: "names or paths", only: "dashboard-lights/*", never: "*/test" },
+  settings: { ids: pageIds, what: "names or paths", only: "Automations*, /config/logs", never: "/config/system" },
+  addons: { ids: (id, item) => [id, item.primary], what: "names or slugs", only: "core_*, Zigbee2MQTT", never: "store" },
+  commands: { ids: (id, item) => [item.service, domainOf(item.service)], what: "domains or actions", only: "*.reload", never: "homeassistant.stop, homeassistant.restart" },
+  actions: { ids: (id) => [id, domainOf(id)], what: "domains or actions", only: "light, script, media_player.play_*", never: "homeassistant, *.reload" },
+};
+const filterKey = (type, way) => `search_${type}_${way}`;
+const filterSpec = (config, type, way) => [...keywordList(config[filterKey(type, way)]), ...(type === "entities" && way === "exclude" ? keywordList(config.search_exclude) : [])];
+
+function passesFilter(item, include, exclude) {
+  if (!include && !exclude) return true;
+  const ids = FILTERS[item.type].ids(item.key.slice(item.type.length + 1), item).filter(Boolean).map((x) => String(x).toLowerCase());
+  return (!include || ids.some((x) => include.test(x))) && !(exclude && ids.some((x) => exclude.test(x)));
 }
 
 
@@ -820,7 +854,7 @@ function searchScore(item, words, phrase) {
   return score;
 }
 
-function searchHa(hass, sections, query, accept) {
+function searchHa(hass, sections, query, accept, byType) {
   const phrase = searchWords(query);
   const words = phrase.split(" ").filter(Boolean);
   if (!words.length) return sections.map(() => []);
@@ -849,11 +883,12 @@ function searchHa(hass, sections, query, accept) {
     const s = sections[i];
     const hits = s.types.flatMap(matches).filter(([, item]) => {
       if (seen.has(item.key)) return false;
-      if (item.domain && ((s.include && !s.include.has(item.domain)) || (s.exclude && s.exclude.has(item.domain)))) return false;
+      if ((item.type === "entities" || item.type === "actions") && !passesFilter(item, s.include, s.exclude)) return false;
       seen.add(item.key);
       return true;
     });
-    out[i] = hits.sort((a, b) => b[0] - a[0]).map(([, item]) => item);
+    const at = (hit) => (byType ? s.types.indexOf(hit[1].type) : 0);
+    out[i] = hits.sort((a, b) => at(a) - at(b) || b[0] - a[0]).map(([, item]) => item);
   }
   return out;
 }
@@ -905,8 +940,9 @@ class LauncherCard extends HTMLElement {
       c.shadow = false;
     }
     this._config = c;
-    this._sections = c.search && c.search_ha ? searchSections(withSwitchedOn(config), config) : [];
-    this._searchExclude = globs(c.search_exclude);
+    this._sections = c.search && c.search_ha ? searchSections(orderedSections(config), config) : [];
+    this._searchFilters = {};
+    for (const type of Object.keys(FILTERS)) this._searchFilters[type] = ["include", "exclude"].map((way) => globs(filterSpec(config, type, way)));
     const appearKey = ["appear_animation", "appear_order", "appear_trigger", "appear_duration", "appear_stagger"].map((k) => c[k]).join("|");
     if (appearKey !== this._appearKey) {
       this._appearKey = appearKey;
@@ -1173,11 +1209,10 @@ class LauncherCard extends HTMLElement {
   }
 
   _acceptResult(item) {
-    if (!item.entity) return true;
     const c = this._config;
     if (item.hidden && !c.search_hidden_entities) return false;
     if (item.diagnostic && !c.search_diagnostic_entities) return false;
-    return !(this._searchExclude && this._searchExclude.test(item.entity));
+    return passesFilter(item, ...this._searchFilters[item.type]);
   }
 
   _renderResults(q) {
@@ -1197,7 +1232,7 @@ class LauncherCard extends HTMLElement {
     this._prepareHa();
     const loc = localizer(this._hass);
     let total = 0;
-    const groups = searchHa(this._hass, this._sections, q, (item) => this._acceptResult(item))
+    const groups = searchHa(this._hass, this._sections, q, (item) => this._acceptResult(item), c.search_sort === "type")
       .map((items, i) => {
         total += items.length;
         const limit = Math.max(1, Math.round(this._sections[i].limit || num(c.search_limit, 5))) + (this._more[i] || 0);
@@ -2822,22 +2857,19 @@ const GENERAL_SCHEMAS = {
     ),
     { name: "search_placeholder", label: "Search placeholder text", selector: { text: {} } },
   ],
-  searchtypes: [grid(...Object.entries(SEARCH_TYPES).map(([type, label]) => ({ name: typeKey(type), label, selector: { boolean: {} } })))],
   searchha: [
     grid(
       { name: "search_apps_title", label: "Heading above the apps", selector: { text: {} } },
       { name: "search_min_chars", label: "Start after this many characters", selector: { number: { min: 1, max: 5, mode: "box" } } },
       { name: "search_limit", label: "Results per section (before “Show more”)", selector: { number: { min: 1, max: 50, mode: "box" } } },
-      { name: "search_entity_tap", label: "Tapping an entity", selector: { select: { mode: "dropdown", options: opt({ "more-info": "Shows its details", control: "Toggles or runs it (if possible)" }) } } }
+      { name: "search_entity_tap", label: "Tapping an entity", selector: { select: { mode: "dropdown", options: opt({ "more-info": "Shows its details", control: "Toggles or runs it (if possible)" }) } } },
+      { name: "search_sort", label: "Inside a section with several kinds", selector: { select: { mode: "dropdown", options: opt({ match: "Best match first", type: "Kind by kind, in the order above" }) } } }
     ),
     grid(
       { name: "search_quick_controls", label: "Quick control button", selector: { boolean: {} } },
       { name: "search_show_state", label: "Show entity state", selector: { boolean: {} } },
-      { name: "search_show_entity_id", label: "Show entity ID", selector: { boolean: {} } },
-      { name: "search_hidden_entities", label: "Include hidden entities", selector: { boolean: {} } },
-      { name: "search_diagnostic_entities", label: "Include diagnostic & configuration entities", selector: { boolean: {} } }
+      { name: "search_show_entity_id", label: "Show entity ID", selector: { boolean: {} } }
     ),
-    { name: "search_exclude", label: "Never show these entities (comma separated, * = anything, e.g. sensor.*_linkquality, update.*)", selector: { text: {} } },
   ],
   badges: [
     { name: "badge_style", label: "Badge style", selector: { select: { mode: "dropdown", options: opt(BADGE_STYLES) } } },
@@ -2937,12 +2969,23 @@ const APP_SCHEMAS = {
   ],
 };
 
+const filterSchema = (type) => [
+  { name: filterKey(type, "include"), label: `Only these ${FILTERS[type].what} (empty = all), e.g. ${FILTERS[type].only}`, selector: { text: {} } },
+  { name: filterKey(type, "exclude"), label: `Never these ${FILTERS[type].what}, e.g. ${FILTERS[type].never}`, selector: { text: {} } },
+  ...(type === "entities"
+    ? [grid(
+        { name: "search_hidden_entities", label: "Include hidden entities", selector: { boolean: {} } },
+        { name: "search_diagnostic_entities", label: "Include diagnostic & configuration entities", selector: { boolean: {} } }
+      )]
+    : []),
+];
+
 const SECTION_SCHEMA = [
   { name: "title", label: "Title (empty = automatic)", selector: { text: {} } },
   { name: "content", label: "Show in this section", selector: { select: { multiple: true, mode: "list", options: opt(SEARCH_TYPES) } } },
   { name: "limit", label: "Results before “Show more” (empty = same as above)", selector: { number: { min: 1, max: 50, mode: "box" } } },
-  { name: "domains", label: "Only entities of these domains (comma separated, e.g. scene, script)", selector: { text: {} } },
-  { name: "exclude_domains", label: "Skip entities of these domains (comma separated)", selector: { text: {} } },
+  { name: "domains", label: "Only these entities and actions (domains or IDs, * = anything, e.g. scene, light.kitchen_*)", selector: { text: {} } },
+  { name: "exclude_domains", label: "Not these entities and actions (domains or IDs, * = anything)", selector: { text: {} } },
 ];
 
 const EDITOR_CSS = `
@@ -2981,6 +3024,14 @@ const EDITOR_CSS = `
   .btns button:hover:not(:disabled) { background:var(--secondary-background-color); color:var(--primary-text-color); }
   .btns button:disabled { opacity:.3; cursor:default; }
   .body { padding:10px 12px 12px; }
+  .switch { appearance:none; flex:none; position:relative; width:36px; height:20px; margin:0 6px 0 0; border-radius:10px; cursor:pointer;
+            background:var(--divider-color); transition:background .15s ease; }
+  .switch::after { content:""; position:absolute; top:3px; left:3px; width:14px; height:14px; border-radius:50%;
+                   background:var(--primary-text-color); transition:transform .15s ease; }
+  .switch:checked { background:var(--primary-color); }
+  .switch:checked::after { background:var(--text-primary-color, #fff); transform:translateX(16px); }
+  .switch:focus-visible { outline:2px solid var(--primary-color); outline-offset:2px; }
+  .app-box.off .label, .app-box.off .chip { opacity:.5; }
   .add.plain { background:none; color:var(--primary-color); border:1px solid var(--divider-color); }
   .presets { display:flex; flex-wrap:wrap; gap:8px; margin:4px 0 10px; }
   .preset { width:30px; height:30px; border-radius:9px; border:none; padding:0; cursor:pointer; flex:none;
@@ -2998,6 +3049,7 @@ class LauncherCardEditor extends HTMLElement {
     super();
     this._open = new Set();
     this._openSections = new Set();
+    this._openTypes = new Set();
     this._tab = "apps";
     this._appTab = new Map();
     this._root = this.attachShadow({ mode: "open" });
@@ -3050,7 +3102,7 @@ class LauncherCardEditor extends HTMLElement {
     if (c.press_animation === false) c.press_animation = "none";
     if (c.icon_percent === undefined && Number(c.icon_size) > 0) c.icon_percent = Math.round((Number(c.icon_size) / num(c.badge_size, 60)) * 100);
     const r = c.border_radius;
-    const listed = listedTypes(listedSections(c));
+    const filters = Object.keys(FILTERS).flatMap((t) => ["include", "exclude"].map((way) => [filterKey(t, way), filterSpec(c, t, way).join(", ")]));
     return {
       ...DEFAULTS,
       ...c,
@@ -3060,7 +3112,7 @@ class LauncherCardEditor extends HTMLElement {
       rows_mode: c.rows_per_page === undefined || c.rows_per_page === "auto" ? "auto" : "fixed",
       rows_count: typeof c.rows_per_page === "number" ? c.rows_per_page : Number(c.rows_per_page) || 3,
       radius_mode: r === undefined || r === "theme" ? "theme" : "fixed",
-      ...Object.fromEntries(Object.keys(SEARCH_TYPES).map((t) => [typeKey(t), typeof c[typeKey(t)] === "boolean" ? c[typeKey(t)] : listed.includes(t)])),
+      ...Object.fromEntries(filters),
       radius_value: typeof r === "number" ? r : r === "circle" ? Math.round(num(c.badge_size, 60) / 2) : Number(r) || 16,
     };
   }
@@ -3090,15 +3142,10 @@ class LauncherCardEditor extends HTMLElement {
     if (keys.includes("columns_mode")) next.columns = v.columns_mode === "auto" ? "auto" : Number(v.columns_count) || 4;
     if (keys.includes("rows_mode")) next.rows_per_page = v.rows_mode === "auto" ? "auto" : Number(v.rows_count) || 3;
     if (keys.includes("radius_mode")) next.border_radius = v.radius_mode === "fixed" ? Number(v.radius_value) || 0 : v.radius_mode;
-    const switches = keys.includes(typeKey("entities"));
-    if (switches) {
-      const listed = listedTypes(listedSections(this._config));
-      for (const t of Object.keys(SEARCH_TYPES)) if (next[typeKey(t)] === listed.includes(t)) delete next[typeKey(t)];
-      if (withSwitchedOn(next).length !== this._sectionList().length) this._openSections.clear();
-    }
+    if (keys.includes(filterKey("entities", "exclude"))) delete next.search_exclude;
     this._emit(next);
     this._syncVisibility();
-    if (switches) this._syncSections();
+    this._syncTypes();
   }
 
   _setApps(apps, structural) {
@@ -3208,12 +3255,9 @@ class LauncherCardEditor extends HTMLElement {
       const f = this._form(schema, (v, keys) => this._onGeneral(v, keys));
       this._generalForms.push(f);
       if (id === "features") panels.effects.appendChild(this._section("Features (turn off what you don't use for better performance)", f));
-      else if (id === "searchtypes") {
-        this._typesForm = f;
+      else if (id === "searchha") {
         this._haPanel = document.createElement("div");
-        this._haPanel.appendChild(this._section("Include from Home Assistant", f));
-      } else if (id === "searchha") {
-        this._haPanel.append(this._section("Home Assistant results", f), this._buildSections());
+        this._haPanel.append(this._buildTypes(), this._section("Home Assistant results", f), this._buildSections());
         panels.search.appendChild(this._haPanel);
       } else if (id === "iconshadow") panels.badges.appendChild(this._section("Icon shadow", f, this._globalPicker("icon_shadow_color", "Shadow color (empty = automatic)", "auto")));
       else panels[id].appendChild(f);
@@ -3285,12 +3329,99 @@ class LauncherCardEditor extends HTMLElement {
   }
 
 
+  _buildTypes() {
+    this._typesEl = document.createElement("div");
+    this._typeRows = {};
+    this._typesShown = "";
+    for (const [type, label] of Object.entries(SEARCH_TYPES)) {
+      const row = this._rowShell(this._openTypes, type, () => {
+        if (row.built) return;
+        row.built = true;
+        const body = document.createElement("div");
+        body.className = "body";
+        if (FILTERS[type]) {
+          const form = this._form(filterSchema(type), (v, keys) => this._onGeneral(v, keys));
+          form.data = this._flat();
+          this._generalForms.push(form);
+          body.appendChild(form);
+        } else {
+          body.className = "body hint";
+          body.textContent = "Sends the search text to your preferred assistant when you choose it. There is nothing to filter.";
+        }
+        row.details.appendChild(body);
+      });
+      row.title.textContent = label;
+      row.chip.remove();
+      row.on = document.createElement("input");
+      row.on.type = "checkbox";
+      row.on.className = "switch";
+      row.on.setAttribute("role", "switch");
+      row.on.setAttribute("aria-label", `Include ${label}`);
+      row.on.addEventListener("click", (e) => e.stopPropagation());
+      row.on.addEventListener("change", () => this._saveTypes({ ...this._config, [typeKey(type)]: row.on.checked }));
+      row.title.parentNode.before(row.on);
+      const move = (d) => {
+        const order = typeOrder(this._config);
+        const i = order.indexOf(type);
+        [order[i], order[i + d]] = [order[i + d], order[i]];
+        this._saveTypes({ ...this._config, search_order: order });
+      };
+      row.up = row.mk("mdi:arrow-up", "Move up", () => move(-1));
+      row.down = row.mk("mdi:arrow-down", "Move down", () => move(1));
+      this._typeRows[type] = row;
+    }
+    const hint = document.createElement("div");
+    hint.className = "hint";
+    hint.textContent =
+      "Results are shown in this order; kinds that share a section below move together. Open a kind to filter it: separate entries with commas and use * for anything. “Never” wins over “Only”.";
+    return this._section("Include from Home Assistant", this._typesEl, hint);
+  }
+
+  _saveTypes(next) {
+    const listed = listedTypes(listedSections(next));
+    for (const t of Object.keys(SEARCH_TYPES)) if (next[typeKey(t)] === listed.includes(t)) delete next[typeKey(t)];
+    const { search_order: order, ...rest } = next;
+    if (order && typeList(order).join() === typeOrder(rest).join()) delete next.search_order;
+    if (JSON.stringify(orderedSections(next)) !== JSON.stringify(this._sectionList())) this._openSections.clear();
+    this._emit(next);
+    this._syncTypes();
+    this._syncSections();
+  }
+
+  _syncTypes() {
+    if (!this._typesEl) return;
+    const order = typeOrder(this._config);
+    if (order.join() !== this._typesShown) {
+      this._typesShown = order.join();
+      this._typesEl.replaceChildren(...order.map((t) => this._typeRows[t].details));
+    }
+    order.forEach((type, i) => {
+      const r = this._typeRows[type];
+      const on = typeIsOn(this._config, type);
+      r.on.checked = on;
+      r.details.classList.toggle("off", !on);
+      r.details.open = this._openTypes.has(type);
+      r.up.disabled = i === 0;
+      r.down.disabled = i === order.length - 1;
+      const [only, never] = FILTERS[type] ? ["include", "exclude"].map((way) => filterSpec(this._config, type, way).join(", ")) : [];
+      r.sub.textContent = [only && `Only ${only}`, never && `Never ${never}`].filter(Boolean).join(" · ");
+    });
+  }
+
+
   _sectionList() {
-    return withSwitchedOn(this._config);
+    return orderedSections(this._config);
   }
 
   _setSections(list, structural) {
     const next = { ...this._config };
+    if (list && next.search_order) {
+      list = list.map((s) => {
+        const [parsed] = searchSections([s], { search_order: next.search_order });
+        return parsed ? { ...s, content: parsed.types } : s;
+      });
+    }
+    delete next.search_order;
     if (list) next.search_sections = list;
     else delete next.search_sections;
     const count = (l, type) => listedTypes(l).filter((t) => t === type).length;
@@ -3299,7 +3430,7 @@ class LauncherCardEditor extends HTMLElement {
       if (!list || next[key] === true || count(list, t) > count(this._sectionList(), t)) delete next[key];
     }
     this._emit(next);
-    if (this._typesForm) this._typesForm.data = this._flat();
+    this._syncTypes();
     if (structural) this._syncSections();
   }
 
@@ -3316,7 +3447,7 @@ class LauncherCardEditor extends HTMLElement {
     const hint = document.createElement("div");
     hint.className = "hint";
     hint.textContent =
-      "Matching apps always come first, followed by these sections in this order. Something that fits several sections is listed in one of them; sections limited to certain domains choose first. Devices, areas, settings, Home Assistant apps, commands and actions are only available to administrators.";
+      "Matching apps always come first, followed by these sections in this order. Something that fits several sections is listed in one of them; sections limited to certain entities or actions choose first. Devices, areas, settings, Home Assistant apps, commands and actions are only available to administrators.";
     return this._section(
       "Sections",
       this._sectionsEl,
@@ -3521,6 +3652,7 @@ class LauncherCardEditor extends HTMLElement {
     (this._generalForms || []).forEach((f) => (f.data = flat));
     for (const [k, p] of Object.entries(this._globalPickers || {})) p.value = this._config[k] || "";
     this._syncVisibility();
+    this._syncTypes();
     this._syncSections();
     this._rows.forEach((_, i) => this._syncRow(i, true));
   }
